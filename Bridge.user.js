@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Character Engine — Bridge v3.0.49 (CommentBot portrait viewer fix)
+// @name         Character Engine — Bridge v3.0.50 (V5 Precise Reference)
 // @namespace    Violentmonkey Scripts
-// @version      3.0.49
+// @version      3.0.50
 // @description  CE bridge: image generation, storage, painters, generation indicator
 // @match        https://novelai.net/*
 // @license      MIT
@@ -346,7 +346,10 @@ function handleEngineMessage(payload, meta) {
             console.log('[CE Bridge] Engine handshake received. Sending ACK. SID:', engineScriptId,
                 '| Engine:', engineKind, (payload && payload.engineVersion) || '');
             // [CR-CCAV-HOSTCLEAR] ccavClear tells CR a portrait box clears the float above it.
-            sendToEngine('HANDSHAKE_ACK', { engine: engineKind, crAware: true, ccavClear: true, temporaryPreciseReference: true });
+            sendToEngine('HANDSHAKE_ACK', {
+                engine: engineKind, crAware: true, ccavClear: true,
+                temporaryPreciseReference: true, v5PreciseReference: true
+            });
             _ceVpLastW = -1; _ceVpLastH = -1;
             _ceViewportSend();
             break;
@@ -984,7 +987,9 @@ async function generateCommentImage(imagePayload) {
         throw new Error('Expression portraits require a temporary request and a saved avatar reference.');
     }
     if (imagePayload.preciseReferenceImage) {
-        if (body.model !== 'nai-diffusion-4-5-full') throw new Error('Avatar Precise Reference requires V4.5 Full.');
+        if (!['nai-diffusion-4-5-full', 'nai-diffusion-5-full', 'nai-diffusion-5-curated'].includes(body.model)) {
+            throw new Error('Avatar Precise Reference requires V5 Full, V5 Curated, or V4.5 Full.');
+        }
         var preciseReference = await preparePreciseReference(imagePayload.preciseReferenceImage);
         body.parameters.director_reference_images = [preciseReference.image];
         if (imagePayload.kind === 'commentatorExpression') {

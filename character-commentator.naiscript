@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: b7e9c21a-4f3d-48e2-9a5b-2d8e1f6c9a4e
 name: Character Commentator
 createdAt: 1739139600000
-updatedAt: 1794499039000
-version: 2.10.11
+updatedAt: 1795556576562
+version: 2.10.12
 author: Claude
 description: Random characters from your lorebook comment on story events through the HypeBot after each generation.
 memoryLimit: 16
@@ -68,7 +68,7 @@ config:
     prettyName: Generate Temporary Expressions
     type: boolean
     default: false
-    description: "Opt in to inferring emotion from each comment and generating a temporary V4.5 Full portrait using the saved character avatar as Precise Reference. Uses Image Anlas; never saves the expression image. Requires Bridge v3.0.42 or newer."
+    description: "Opt in to inferring emotion from each comment and generating a temporary portrait using the saved character avatar as Precise Reference. Uses Image Anlas; never saves the expression image. Uses V5 Full with Bridge v3.0.50 or newer, or V4.5 Full with older bridges that support temporary expressions."
   - name: characterCategoryName
     prettyName: Character Category Name
     type: string
@@ -126,6 +126,7 @@ const AVATAR_BRIDGE_INSTALL_URL = "https://raw.githubusercontent.com/Nuku/charac
 let avatarBridgeSubscribed = false;
 let avatarBridgeReady = false;
 let avatarBridgeSupportsExpressions = false;
+let avatarBridgeSupportsV5Reference = false;
 let avatarBridgeMissing = false;
 const avatarBridgeWaiters = [];
 const pendingAvatarGenerations = new Map();
@@ -138,6 +139,7 @@ async function handleAvatarBridgeMessage(message) {
     : (message && message.data ? message.data : {});
   if (payload.event === "HANDSHAKE_ACK") {
     avatarBridgeSupportsExpressions = payload.temporaryPreciseReference === true;
+    avatarBridgeSupportsV5Reference = payload.v5PreciseReference === true;
     avatarBridgeReady = true;
     avatarBridgeMissing = false;
     while (avatarBridgeWaiters.length) avatarBridgeWaiters.shift()(true);
@@ -577,7 +579,8 @@ async function generateEmotionAvatar(character, baseImage, comment) {
     prompt: `They look ${emotion}.`,
     characters: [{ name: character.name, visuals: characterVisuals, uc: "" }],
     settings: {
-      model: "nai-diffusion-4-5-full", width: 832, height: 1216,
+      model: avatarBridgeSupportsV5Reference ? "nai-diffusion-5-full" : "nai-diffusion-4-5-full",
+      width: 832, height: 1216,
       scale: 5, steps: 28, seed: 0, quality: "best quality, very aesthetic",
       negative: "lowres, worst quality, bad anatomy, text, watermark, multiple people"
     }
