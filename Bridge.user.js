@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Character Engine — Bridge v3.0.50 (V5 Precise Reference)
+// @name         Character Engine — Bridge v3.0.51 (V5 Precise Reference fidelity)
 // @namespace    Violentmonkey Scripts
-// @version      3.0.50
+// @version      3.0.51
 // @description  CE bridge: image generation, storage, painters, generation indicator
 // @match        https://novelai.net/*
 // @license      MIT
@@ -999,7 +999,8 @@ async function generateCommentImage(imagePayload) {
         body.parameters.director_reference_descriptions = [{ caption: { base_caption: 'character&style', char_captions: [] }, legacy_uc: false }];
         body.parameters.director_reference_information_extracted = [1];
         body.parameters.director_reference_strength_values = [1];
-        body.parameters.director_reference_secondary_strength_values = [1];
+        // V5's fixed fidelity of 1 is encoded as zero secondary strength.
+        body.parameters.director_reference_secondary_strength_values = [body.model === 'nai-diffusion-4-5-full' ? 1 : 0];
     }
     var dataUrl = await callGenerateAPI(body);
     if (!imagePayload.temporary) {
