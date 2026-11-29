@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Character Engine — Bridge v3.0.51 (V5 Precise Reference fidelity)
+// @name         Character Engine — Bridge v3.0.52 (normal-size expressions)
 // @namespace    Violentmonkey Scripts
-// @version      3.0.51
+// @version      3.0.52
 // @description  CE bridge: image generation, storage, painters, generation indicator
 // @match        https://novelai.net/*
 // @license      MIT
@@ -972,11 +972,7 @@ async function preparePreciseReference(dataUrl) {
     var scale = Math.min(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
     var width = Math.round(image.naturalWidth * scale), height = Math.round(image.naturalHeight * scale);
     context.drawImage(image, Math.floor((canvas.width - width) / 2), Math.floor((canvas.height - height) / 2), width, height);
-    return {
-        image: canvas.toDataURL('image/png').split(',')[1],
-        width: canvas.width,
-        height: canvas.height
-    };
+    return canvas.toDataURL('image/png').split(',')[1];
 }
 
 async function generateCommentImage(imagePayload) {
@@ -990,12 +986,8 @@ async function generateCommentImage(imagePayload) {
         if (!['nai-diffusion-4-5-full', 'nai-diffusion-5-full', 'nai-diffusion-5-curated'].includes(body.model)) {
             throw new Error('Avatar Precise Reference requires V5 Full, V5 Curated, or V4.5 Full.');
         }
-        var preciseReference = await preparePreciseReference(imagePayload.preciseReferenceImage);
-        body.parameters.director_reference_images = [preciseReference.image];
-        if (imagePayload.kind === 'commentatorExpression') {
-            body.parameters.width = preciseReference.width;
-            body.parameters.height = preciseReference.height;
-        }
+        // Keep the requested output size independent of the model's reference canvas size.
+        body.parameters.director_reference_images = [await preparePreciseReference(imagePayload.preciseReferenceImage)];
         body.parameters.director_reference_descriptions = [{ caption: { base_caption: 'character&style', char_captions: [] }, legacy_uc: false }];
         body.parameters.director_reference_information_extracted = [1];
         body.parameters.director_reference_strength_values = [1];
