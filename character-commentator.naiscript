@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: b7e9c21a-4f3d-48e2-9a5b-2d8e1f6c9a4e
 name: Character Commentator
 createdAt: 1739139600000
-updatedAt: 1795556576562
-version: 2.10.12
+updatedAt: 1798038000000
+version: 2.10.14
 author: Claude
 description: Random characters from your lorebook comment on story events through the HypeBot after each generation.
 memoryLimit: 16
@@ -65,10 +65,10 @@ config:
     default: "Avatars"
     description: "Name of the lorebook containing character avatars (one per line: 'CharacterName: base64data'). Leave empty to disable this feature and use only the default avatar above."
   - name: generateEmotionAvatars
-    prettyName: Generate Temporary Expressions
+    prettyName: Generate Character Expressions
     type: boolean
     default: false
-    description: "Opt in to inferring emotion from each comment and generating a temporary portrait using the saved character avatar as Precise Reference. Uses Image Anlas; never saves the expression image. Uses V5 Full with Bridge v3.0.50 or newer, or V4.5 Full with older bridges that support temporary expressions."
+    description: "Opt in to inferring emotion from each comment and generating an expression portrait using the saved character avatar as Precise Reference. With Bridge v3.0.54+, reactions are cached locally in IndexedDB and reused whenever the same emotion recurs, with hover icon buttons on the portrait to toss or download all reactions. Uses Image Anlas on first roll."
   - name: characterCategoryName
     prettyName: Character Category Name
     type: string
@@ -120,18 +120,24 @@ const AVATAR_STYLE_INPUT_KEY = "character-commentator-avatar-style-input";
 const CHARACTER_AVATAR_ENTRY_PREFIX = "Character Avatar - ";
 const AVATAR_BRIDGE_RESULT_EVENT = "CC_AVATAR_GENERATION_RESULT";
 const AVATAR_COMPRESSION_RESULT_EVENT = "CC_AVATAR_COMPRESSION_RESULT";
+const AVATAR_REACTION_RESULT_EVENT = "CC_REACTION_RESULT";
+const AVATAR_REACTION_TOSSED_EVENT = "CC_REACTION_TOSSED";
 const AVATAR_BRIDGE_TIMEOUT_MS = 240000;
 const AVATAR_COMPRESSION_TIMEOUT_MS = 60000;
+const AVATAR_REACTION_TIMEOUT_MS = 30000;
 const AVATAR_BRIDGE_INSTALL_URL = "https://raw.githubusercontent.com/Nuku/character-commentator-auto-avatar/main/Bridge.user.js";
 let avatarBridgeSubscribed = false;
 let avatarBridgeReady = false;
 let avatarBridgeSupportsExpressions = false;
 let avatarBridgeSupportsV5Reference = false;
+let avatarBridgeSupportsReactionCache = false;
 let avatarBridgeMissing = false;
 const avatarBridgeWaiters = [];
 const pendingAvatarGenerations = new Map();
 const pendingAvatarCompressions = new Map();
+const pendingReactionActions = new Map();
 let isCompressingAvatars = false;
+let activeReactionTossHandler: ((reactionKey: string) => Promise<void>) | null = null;
 
 async function handleAvatarBridgeMessage(message) {
   const payload = message && message.data && message.data.payload
@@ -140,9 +146,17 @@ async function handleAvatarBridgeMessage(message) {
   if (payload.event === "HANDSHAKE_ACK") {
     avatarBridgeSupportsExpressions = payload.temporaryPreciseReference === true;
     avatarBridgeSupportsV5Reference = payload.v5PreciseReference === true;
+    avatarBridgeSupportsReactionCache = payload.reactionCache === true;
     avatarBridgeReady = true;
     avatarBridgeMissing = false;
     while (avatarBridgeWaiters.length) avatarBridgeWaiters.shift()(true);
+    return;
+  }
+  if (payload.event === AVATAR_REACTION_TOSSED_EVENT) {
+    const handler = activeReactionTossHandler;
+    if (handler && payload.reactionKey) {
+      await handler(String(payload.reactionKey));
+    }
     return;
   }
   if (!payload.requestId) return;
@@ -151,6 +165,13 @@ async function handleAvatarBridgeMessage(message) {
     if (!compression) return;
     pendingAvatarCompressions.delete(payload.requestId);
     compression(payload);
+    return;
+  }
+  if (payload.event === AVATAR_REACTION_RESULT_EVENT) {
+    const reactionAction = pendingReactionActions.get(payload.requestId);
+    if (!reactionAction) return;
+    pendingReactionActions.delete(payload.requestId);
+    reactionAction(payload);
     return;
   }
   if (payload.event !== AVATAR_BRIDGE_RESULT_EVENT) return;
@@ -399,7 +420,7 @@ async function describeCharacterAppearance(character) {
     [
       {
         role: "system",
-        content: "Analyze the character information for an avatar and describe the character's CURRENT physical form. Treat explicit current transformation statements and Body/Species fields as the strongest evidence. Preserve the exact name of a named transformed form or identity in the appearance prose (for example, 'currently appears as Trixie Lulamoon'); do not replace it with a generic human description. Prefer current transformation and Body/Species fields, then dedicated Hair/Eyes/Skin/Clothes fields, over generic Attributes when details conflict. Classify HUMAN or humanlike non-animal species (such as humans, elves, or dwarves) as HUMANOID. Classify animal- or creature-derived species as NONHUMAN, including anthropomorphic ponies, canines, foxes, and other upright/bipedal animal people; posture does not make an animal species humanoid for this classification. When unclear, choose HUMANOID. Write one or two complete, natural prose sentences describing the current visible form and useful drawing details: species, named form, body shape/posture, build, skin/fur/scales/feathers, face or muzzle, mane/hair, eyes, clothing, accessories, and distinctive features. Do not list attributes or comma-separated tags. Use transformation history only to identify the current form; omit unrelated personality, backstory, relationships, actions, dialogue, scenes, and instructions. Do not invent specifics or assume franchise details that conflict with the entry. Keep the description at or below 80 words. Return exactly two lines: FORM: HUMANOID or FORM: NONHUMAN; then APPEARANCE: followed by the prose description."
+        content: "Analyze the character information for an avatar and describe the character's CURRENT physical form. Treat explicit current transformation statements and Body/Species fields as the strongest evidence. Preserve the exact name of a named transformed form or identity in the appearance prose (for example, 'currently appears as Trixie Lulamoon'); do not replace it with a generic human description. Prefer current transformation and Body/Species fields, then dedicated Hair/Eyes/Skin/Clothes fields, over generic Attributes when details conflict. Classify HUMAN or humanlike non-animal species (such as humans, elves, or dwarves) as HUMANOID. Classify animal- or creature-derived species as NONHUMAN, including anthropomorphic ponies, canines, foxes, and other upright/bipedal animal people; posture does not make an animal species humanoid for this classification. When unclear, choose HUMANOID. Write one or two complete, natural prose sentences describing the current visible form and useful drawing details: species, named form, body shape/posture, build, skin/fur/scales/feathers, face or muzzle, mane/hair, eyes, clothing, accessories, and distinctive features. Only include traits stated in the entry or directly implied by an explicit Species/Body field (for example, a pegasus has wings); do not add unlisted traits such as a tail. Do not infer a hologram, projection, digital, or energy form from a creature living in or supporting a physical host, or from space-related abilities; describe such a character as physical unless the entry explicitly says otherwise. Do not list attributes or comma-separated tags. Use transformation history only to identify the current form; omit unrelated personality, backstory, relationships, actions, dialogue, scenes, and instructions. Do not invent specifics or assume franchise details that conflict with the entry. Keep the description at or below 80 words. Return exactly two lines: FORM: HUMANOID or FORM: NONHUMAN; then APPEARANCE: followed by the prose description."
       },
       {
         role: "user",
@@ -548,6 +569,48 @@ async function requestAvatarImage(payload) {
   return result;
 }
 
+function getCharacterReactionKey(character, emotion) {
+  const charKey = String(character?.id || character?.name || "").trim().toLowerCase();
+  return `${charKey}::${String(emotion || "").trim().toLowerCase()}`;
+}
+
+async function requestReactionAction(op, extra = {}) {
+  const requestId = api.v1.uuid();
+  const resultPromise = new Promise<{
+    found?: boolean;
+    imageData?: string;
+    deleted?: boolean;
+    count?: number;
+    error?: string;
+  }>(resolve => {
+    pendingReactionActions.set(requestId, resolve);
+    api.v1.timers.setTimeout(() => {
+      if (pendingReactionActions.has(requestId)) {
+        pendingReactionActions.delete(requestId);
+        resolve({ error: "Reaction storage request timed out." });
+      }
+    }, AVATAR_REACTION_TIMEOUT_MS);
+  });
+
+  try {
+    await api.v1.messaging.broadcast({
+      type: "MESSAGE", sid: api.v1.script.id,
+      payload: {
+        event: "CC_REACTION_ACTION",
+        op,
+        requestId,
+        replyToSid: api.v1.script.id,
+        ...extra
+      }
+    }, "hypebot");
+  } catch (error) {
+    pendingReactionActions.delete(requestId);
+    throw error;
+  }
+
+  return await resultPromise;
+}
+
 async function generateEmotionAvatar(character, baseImage, comment) {
   if (!baseImage || !await api.v1.config.get("generateEmotionAvatars") || comment === "..." || comment === '"..."') return null;
   if (!await connectAvatarBridge() || !avatarBridgeSupportsExpressions) return null;
@@ -570,12 +633,30 @@ async function generateEmotionAvatar(character, baseImage, comment) {
   ], { model: await api.v1.config.get("generationModel"), max_tokens: 16, temperature: 0.1 }, undefined, 'background');
   const emotion = String(response.choices?.[0]?.text || "").trim().toLowerCase();
   if (!Object.prototype.hasOwnProperty.call(expressions, emotion)) return null;
-  api.v1.log(`[Character Expression] ${character.name}: ${emotion}`);
+  const reactionKey = getCharacterReactionKey(character, emotion);
+
+  if (avatarBridgeSupportsReactionCache) {
+    try {
+      const cached = await requestReactionAction("get", { key: reactionKey });
+      if (cached?.found && cached.imageData && cached.imageData.startsWith("data:image/")) {
+        api.v1.log(`[Character Expression] ${character.name}: ${emotion} (reused from cache)`);
+        return { imageData: cached.imageData, emotion, reactionKey, cached: true };
+      }
+    } catch (error) {
+      api.v1.error("Could not read cached character reaction:", error);
+    }
+  }
+
+  api.v1.log(`[Character Expression] ${character.name}: ${emotion} (generating)`);
   const storyStyle = await getAvatarStyleSentence();
   const appearance = getSavedCharacterAppearance(character);
   const characterVisuals = [appearance?.description, storyStyle].filter(Boolean).join(" ");
   const result = await requestAvatarImage({
     kind: "commentatorExpression", temporary: true, preciseReferenceImage: baseImage,
+    reactionKey,
+    characterId: String(character.id || ""),
+    characterName: String(character.name || ""),
+    emotion,
     prompt: `They look ${emotion}.`,
     characters: [{ name: character.name, visuals: characterVisuals, uc: "" }],
     settings: {
@@ -585,7 +666,7 @@ async function generateEmotionAvatar(character, baseImage, comment) {
       negative: "lowres, worst quality, bad anatomy, text, watermark, multiple people"
     }
   });
-  return { imageData: result.imageData, emotion };
+  return { imageData: result.imageData, emotion, reactionKey, cached: false };
 }
 
 function describeAvatarError(error) {
@@ -1951,62 +2032,11 @@ async function generateAndShowComment(skipChanceCheck = false, forceCharacter = 
     const commentParts = parseMarkdown(comment, { fontSize: '14px' });
     
     // Build character name with thinking ratio if available
-    let characterDisplayName = thinkingRatio !== null
+    const baseCharacterDisplayName = thinkingRatio !== null
       ? `${selectedCharacter.name} (Thinking Ratio: ${thinkingRatio}%)`
       : selectedCharacter.name;
-    
-    const commentContent = [
-        {
-          type: "container",
-          style: {
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginTop: '-8px',    // Negative margin to pull up
-            marginBottom: '4px'   // Reduced from 8px
-          },
-          content: [
-            {
-              type: "text",
-              text: characterDisplayName,
-              style: {
-                fontWeight: 'bold',
-                fontSize: '16px'
-              }
-            },
-            {
-              type: "button",
-              text: "✕",
-              style: { 
-                fontSize: '16px', 
-                padding: '2px 8px',
-                minWidth: '24px',
-                opacity: 0.7
-              },
-              callback: async () => {
-                await api.v1.commentBot.update({
-                  visible: false
-                });
-              }
-            }
-          ]
-        },
-        {
-          type: "container",
-          style: { 
-            marginBottom: '4px'  // Reduced from 8px
-          },
-          content: commentParts
-        },
-        {
-          type: "container",
-          style: {
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '8px',
-            marginBottom: '8px'
-          },
-          content: [
+    let characterDisplayName = baseCharacterDisplayName;
+    const actionButtons = [
             {
               type: "button",
               text: "Chat",
@@ -2095,7 +2125,60 @@ async function generateAndShowComment(skipChanceCheck = false, forceCharacter = 
               style: { fontSize: '12px', marginBottom: '0' },
               callback: previewAvatarCompression
             }
+          ];
+    
+    const commentContent = [
+        {
+          type: "container",
+          style: {
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginTop: '-8px',    // Negative margin to pull up
+            marginBottom: '4px'   // Reduced from 8px
+          },
+          content: [
+            {
+              type: "text",
+              text: characterDisplayName,
+              style: {
+                fontWeight: 'bold',
+                fontSize: '16px'
+              }
+            },
+            {
+              type: "button",
+              text: "✕",
+              style: { 
+                fontSize: '16px', 
+                padding: '2px 8px',
+                minWidth: '24px',
+                opacity: 0.7
+              },
+              callback: async () => {
+                await api.v1.commentBot.update({
+                  visible: false
+                });
+              }
+            }
           ]
+        },
+        {
+          type: "container",
+          style: { 
+            marginBottom: '4px'  // Reduced from 8px
+          },
+          content: commentParts
+        },
+        {
+          type: "container",
+          style: {
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '8px',
+            marginBottom: '8px'
+          },
+          content: actionButtons
         },
         {
           type: "container",
@@ -2125,9 +2208,10 @@ async function generateAndShowComment(skipChanceCheck = false, forceCharacter = 
         await generateAndShowComment(true); // Skip chance check on manual click
       }
     };
+    activeReactionTossHandler = null;
     await api.v1.commentBot.update(speakingView);
 
-    // Expressions always use the saved original and remain only in the current UI.
+    // Expressions use the saved original as reference and cache per character + emotion in the bridge's IndexedDB.
     try {
       const expression = await generateEmotionAvatar(selectedCharacter, expressionBaseImage, comment);
       if (expression?.imageData && currentChatCharacter === selectedCharacter.name &&
@@ -2136,6 +2220,18 @@ async function generateAndShowComment(skipChanceCheck = false, forceCharacter = 
           ? `${selectedCharacter.name} (Thinking Ratio: ${thinkingRatio}%, ${expression.emotion})`
           : `${selectedCharacter.name} (${expression.emotion})`;
         speakingView.content[0].content[0].text = characterDisplayName;
+        const markerNode = speakingView.content[speakingView.content.length - 1];
+        if (markerNode && expression.reactionKey) {
+          markerNode.text = `ce-commentbot-image-v1|reaction:${expression.reactionKey}`;
+        }
+        activeReactionTossHandler = async (tossedKey) => {
+          if (tossedKey !== expression.reactionKey) return;
+          activeReactionTossHandler = null;
+          speakingView.content[0].content[0].text = baseCharacterDisplayName;
+          if (markerNode) markerNode.text = "ce-commentbot-image-v1";
+          await api.v1.commentBot.update({ ...speakingView, image: imageData });
+          await api.v1.ui.toast(`Tossed ${selectedCharacter.name}'s ${expression.emotion} reaction. It will reroll next time.`, { type: "info" });
+        };
         await api.v1.commentBot.update({ ...speakingView, image: expression.imageData });
       }
     } catch (error) {

@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Character Engine — Bridge v3.0.52 (normal-size expressions)
+// @name         Character Engine — Bridge v3.0.54 (hover reaction controls)
 // @namespace    Violentmonkey Scripts
-// @version      3.0.52
+// @version      3.0.54
 // @description  CE bridge: image generation, storage, painters, generation indicator
 // @match        https://novelai.net/*
 // @license      MIT
@@ -348,7 +348,8 @@ function handleEngineMessage(payload, meta) {
             // [CR-CCAV-HOSTCLEAR] ccavClear tells CR a portrait box clears the float above it.
             sendToEngine('HANDSHAKE_ACK', {
                 engine: engineKind, crAware: true, ccavClear: true,
-                temporaryPreciseReference: true, v5PreciseReference: true
+                temporaryPreciseReference: true, v5PreciseReference: true,
+                reactionCache: true
             });
             _ceVpLastW = -1; _ceVpLastH = -1;
             _ceViewportSend();
@@ -433,6 +434,40 @@ function handleEngineMessage(payload, meta) {
                         });
                     }
                 });
+            })(payload);
+            break;
+        case 'CC_REACTION_ACTION':
+            (function(p) {
+                var op = String(p.op || '');
+                function reply(body) {
+                    if (p.replyToSid && p.requestId && NAITMBridge) {
+                        NAITMBridge.send(String(p.replyToSid), Object.assign({
+                            event: 'CC_REACTION_RESULT',
+                            requestId: String(p.requestId)
+                        }, body || {}));
+                    }
+                }
+                if (op === 'get') {
+                    _ccLoadReaction(p.key).then(function(rec) {
+                        reply(rec ? { found: true, imageData: rec.dataUrl, ts: rec.ts } : { found: false });
+                    }).catch(function(e) {
+                        reply({ error: (e && e.message) ? String(e.message) : String(e) });
+                    });
+                } else if (op === 'delete') {
+                    _ccDeleteReaction(p.key).then(function() {
+                        reply({ deleted: true });
+                    }).catch(function(e) {
+                        reply({ error: (e && e.message) ? String(e.message) : String(e) });
+                    });
+                } else if (op === 'exportAll') {
+                    _ccExportAllReactions().then(function(res) {
+                        reply({ count: res.count });
+                    }).catch(function(e) {
+                        reply({ error: (e && e.message) ? String(e.message) : String(e) });
+                    });
+                } else {
+                    reply({ error: 'Unknown reaction action: ' + op });
+                }
             })(payload);
             break;
         case 'AE_ENGINE_THINKING': {
@@ -995,6 +1030,20 @@ async function generateCommentImage(imagePayload) {
         body.parameters.director_reference_secondary_strength_values = [body.model === 'nai-diffusion-4-5-full' ? 1 : 0];
     }
     var dataUrl = await callGenerateAPI(body);
+    if (imagePayload.kind === 'commentatorExpression' && imagePayload.reactionKey) {
+        try {
+            dataUrl = await _ccSaveReaction({
+                key: String(imagePayload.reactionKey),
+                characterId: String(imagePayload.characterId || ''),
+                characterName: String(imagePayload.characterName || ''),
+                emotion: String(imagePayload.emotion || ''),
+                dataUrl: dataUrl,
+                prompt: String(imagePayload.prompt || '')
+            });
+        } catch (e) {
+            console.warn('[CE Bridge] Could not cache commentator reaction:', e);
+        }
+    }
     if (!imagePayload.temporary) {
         dbSave(imagePayload.uuid, imagePayload.prompt, dataUrl, fp, fu, imagePayload.characters || [], imagePayload.settings, { header: imagePayload.header || '', body: imagePayload.body || '' }, imagePayload.storyId || '').catch(function() {});
         imgCache.set(imagePayload.uuid, { dataUrl: dataUrl, fp: fp, fu: fu, prompt: imagePayload.prompt, characters: imagePayload.characters || [], settings: imagePayload.settings });
@@ -1193,6 +1242,184 @@ function _deletePortrait(id) {
             tx.objectStore('portraits').delete(id); tx.oncomplete = res; tx.onerror = res;
         });
     }).catch(function() {});
+}
+
+// SECTION 8c — CHARACTER COMMENTATOR REACTIONS IndexedDB (nai_cc_reactions / reactions)
+
+var _ccReactionDb = null;
+var _ccPersistRequested = false;
+
+function _ccRequestPersistentStorage() {
+    if (_ccPersistRequested) return;
+    _ccPersistRequested = true;
+    try {
+        if (navigator.storage && typeof navigator.storage.persist === 'function') {
+            navigator.storage.persist().catch(function() {});
+        }
+    } catch (_) {}
+}
+
+function _openCCReactionDB() {
+    return new Promise(function(resolve, reject) {
+        if (_ccReactionDb) { resolve(_ccReactionDb); return; }
+        var req = indexedDB.open('nai_cc_reactions', 1);
+        req.onupgradeneeded = function(e) {
+            var d = e.target.result;
+            if (!d.objectStoreNames.contains('reactions')) {
+                d.createObjectStore('reactions', { keyPath: 'key' });
+            }
+        };
+        req.onsuccess = function(e) { _ccReactionDb = e.target.result; resolve(_ccReactionDb); };
+        req.onerror = function(e) { reject(e.target.error); };
+    });
+}
+
+function _ccSaveReaction(record) {
+    _ccRequestPersistentStorage();
+    return _toWebPForStore(record.dataUrl).then(function(storeUrl) {
+        return _openCCReactionDB().then(function(d) {
+            return new Promise(function(res, rej) {
+                var tx = d.transaction('reactions', 'readwrite');
+                tx.objectStore('reactions').put({
+                    key: String(record.key),
+                    characterId: String(record.characterId || ''),
+                    characterName: String(record.characterName || ''),
+                    emotion: String(record.emotion || ''),
+                    dataUrl: storeUrl,
+                    prompt: String(record.prompt || ''),
+                    ts: Date.now()
+                });
+                tx.oncomplete = function() { res(storeUrl); };
+                tx.onerror = function(e) { rej(e.target.error); };
+            });
+        });
+    });
+}
+
+function _ccLoadReaction(key) {
+    if (!key) return Promise.resolve(null);
+    return _openCCReactionDB().then(function(d) {
+        return new Promise(function(res) {
+            var req = d.transaction('reactions', 'readonly').objectStore('reactions').get(String(key));
+            req.onsuccess = function(e) { res(e.target.result || null); };
+            req.onerror = function() { res(null); };
+        });
+    }).catch(function() { return null; });
+}
+
+function _ccDeleteReaction(key) {
+    if (!key) return Promise.resolve();
+    return _openCCReactionDB().then(function(d) {
+        return new Promise(function(res, rej) {
+            var tx = d.transaction('reactions', 'readwrite');
+            tx.objectStore('reactions').delete(String(key));
+            tx.oncomplete = function() { res(); };
+            tx.onerror = function(e) { rej(e.target.error); };
+        });
+    });
+}
+
+function _ccAllReactions() {
+    return _openCCReactionDB().then(function(d) {
+        return new Promise(function(res, rej) {
+            var req = d.transaction('reactions', 'readonly').objectStore('reactions').getAll();
+            req.onsuccess = function(e) { res(e.target.result || []); };
+            req.onerror = function(e) { rej(e.target.error); };
+        });
+    });
+}
+
+function _ccExportAllReactions() {
+    return _ccAllReactions().then(function(records) {
+        var parts = [];
+        var central = [];
+        var offset = 0;
+        var count = 0;
+        var usedPaths = new Set();
+        var manifest = ['characterName\temotion\tfile\tcreated\tcharacterId\tprompt'];
+
+        function addEntry(name, bytes) {
+            var nameBytes = _ceZipBytes(name);
+            var crc = _ceZipCrc32(bytes);
+            var local = _ceZipHeader([0x50, 0x4B, 0x03, 0x04], [
+                [2, 20], [2, 0], [2, 0], [2, 0], [2, 0],
+                [4, crc], [4, bytes.length], [4, bytes.length],
+                [2, nameBytes.length], [2, 0]
+            ]);
+            parts.push(local, nameBytes, bytes);
+            central.push({ name: nameBytes, crc: crc, size: bytes.length, off: offset });
+            offset += local.length + nameBytes.length + bytes.length;
+            count++;
+        }
+
+        records.sort(function(a, b) {
+            var an = String(a.characterName || a.characterId || '').toLowerCase();
+            var bn = String(b.characterName || b.characterId || '').toLowerCase();
+            if (an !== bn) return an < bn ? -1 : 1;
+            var ae = String(a.emotion || '').toLowerCase();
+            var be = String(b.emotion || '').toLowerCase();
+            return ae < be ? -1 : (ae > be ? 1 : 0);
+        });
+
+        for (var i = 0; i < records.length; i++) {
+            var r = records[i];
+            if (!r || !r.dataUrl) continue;
+            var got = _ceDataUrlBytes(r.dataUrl);
+            if (!got) continue;
+            var folder = _ceZipSafeName(r.characterName || r.characterId || 'character') || 'character';
+            var emo = _ceZipSafeName(r.emotion || 'reaction') || 'reaction';
+            var fname = 'reactions/' + folder + '/' + emo + '.' + got.ext;
+            if (usedPaths.has(fname)) {
+                var suffix = _ceZipSafeName(String(r.characterId || r.key || i).slice(0, 8)) || String(i);
+                fname = 'reactions/' + folder + '_' + suffix + '/' + emo + '.' + got.ext;
+                var n = 2;
+                while (usedPaths.has(fname)) {
+                    fname = 'reactions/' + folder + '_' + suffix + '/' + emo + '_' + (n++) + '.' + got.ext;
+                }
+            }
+            usedPaths.add(fname);
+            addEntry(fname, got.bytes);
+            var when = '';
+            try { when = r.ts ? new Date(Number(r.ts)).toISOString() : ''; } catch (_d) { when = ''; }
+            manifest.push(
+                String(r.characterName || '').replace(/[\t\r\n]+/g, ' ') + '\t'
+                + String(r.emotion || '').replace(/[\t\r\n]+/g, ' ') + '\t'
+                + fname + '\t'
+                + when + '\t'
+                + String(r.characterId || '').replace(/[\t\r\n]+/g, ' ') + '\t'
+                + String(r.prompt || '').replace(/[\t\r\n]+/g, ' ')
+            );
+        }
+
+        if (!count) return { count: 0 };
+
+        var imageCount = count;
+        addEntry('manifest.tsv', _ceZipBytes(unescape(encodeURIComponent(manifest.join('\n')))));
+        var cdStart = offset, cdSize = 0;
+        for (var j = 0; j < central.length; j++) {
+            var c = central[j];
+            var hdr = _ceZipHeader([0x50, 0x4B, 0x01, 0x02], [
+                [2, 20], [2, 20], [2, 0], [2, 0], [2, 0], [2, 0],
+                [4, c.crc], [4, c.size], [4, c.size],
+                [2, c.name.length], [2, 0], [2, 0], [2, 0], [2, 0], [4, 0], [4, c.off]
+            ]);
+            parts.push(hdr, c.name);
+            cdSize += hdr.length + c.name.length;
+        }
+        parts.push(_ceZipHeader([0x50, 0x4B, 0x05, 0x06], [
+            [2, 0], [2, 0], [2, central.length], [2, central.length],
+            [4, cdSize], [4, cdStart], [2, 0]
+        ]));
+
+        var blob = new Blob(parts, { type: 'application/zip' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        var stamp = new Date().toISOString().slice(0, 10);
+        a.href = url; a.download = 'character-reactions-' + stamp + '.zip';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(function() { try { URL.revokeObjectURL(url); } catch (_r) {} }, 60000);
+        return { count: imageCount };
+    });
 }
 
 function _canvasHasAlpha(c) {
@@ -1937,6 +2164,13 @@ function _ceCommentBotImageSource(element) {
     return match ? match[1].replace(/^['"]|['"]$/g, '') : '';
 }
 
+function _ceCommentBotReactionKeyFromMarker(node) {
+    var text = String((node && node.nodeValue) || '');
+    var idx = text.indexOf('|reaction:');
+    if (idx < 0) return '';
+    return text.slice(idx + '|reaction:'.length).trim();
+}
+
 function _ceCommentBotImagePaint() {
     if (!document.body) return;
     var walker;
@@ -1955,6 +2189,13 @@ function _ceCommentBotImagePaint() {
         if (!img || !img.parentElement) continue;
         var host = img.parentElement;
         host.classList.add('ae-commentbot-image-host');
+        var imageRect = img.getBoundingClientRect();
+        var hostRect = host.getBoundingClientRect();
+        var rightX = Math.max(0, imageRect.right - hostRect.left - 24);
+        var leftX = Math.max(0, imageRect.left - hostRect.left + 4);
+        var topY = Math.max(0, imageRect.top - hostRect.top + 4);
+        var bottomY = Math.max(0, imageRect.bottom - hostRect.top - 28);
+
         var button = host.querySelector(':scope > .ae-commentbot-view');
         if (!button) {
             button = document.createElement('button');
@@ -1974,12 +2215,78 @@ function _ceCommentBotImagePaint() {
             });
             host.appendChild(button);
         }
-
         button.__ceCommentBotImage = img;
-        var imageRect = img.getBoundingClientRect();
-        var hostRect = host.getBoundingClientRect();
-        button.style.left = Math.max(0, imageRect.right - hostRect.left - 24) + 'px';
-        button.style.top = Math.max(0, imageRect.top - hostRect.top + 4) + 'px';
+        button.style.left = rightX + 'px';
+        button.style.top = topY + 'px';
+
+        var dlBtn = host.querySelector(':scope > .ae-commentbot-download');
+        if (!dlBtn) {
+            dlBtn = document.createElement('button');
+            dlBtn.type = 'button';
+            dlBtn.className = 'ae-commentbot-view ae-commentbot-download';
+            dlBtn.title = 'Download all saved reactions (.zip)';
+            dlBtn.setAttribute('aria-label', 'Download all saved reactions');
+            var dlIcon = _ceMiniIcon('download', 14);
+            if (dlIcon) dlBtn.appendChild(dlIcon);
+            dlBtn.addEventListener('click', function(event) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+                if (dlBtn.__ceBusy) return;
+                dlBtn.__ceBusy = true;
+                _showToast('Packing saved character reactions\u2026');
+                _ccExportAllReactions().then(function(res) {
+                    var count = Number(res && res.count || 0);
+                    if (!count) {
+                        _showToast('No saved character reactions found yet.');
+                    } else {
+                        _showToast('Downloaded ' + count + ' saved reaction' + (count === 1 ? '' : 's') + '.');
+                    }
+                }).catch(function(e) {
+                    console.error('[CE Bridge] reaction export failed:', e);
+                    _showToast('Could not export reactions.');
+                }).finally(function() {
+                    dlBtn.__ceBusy = false;
+                });
+            });
+            host.appendChild(dlBtn);
+        }
+        dlBtn.style.left = leftX + 'px';
+        dlBtn.style.top = bottomY + 'px';
+
+        var reactionKey = _ceCommentBotReactionKeyFromMarker(marker);
+        var tossBtn = host.querySelector(':scope > .ae-commentbot-toss');
+        if (reactionKey) {
+            if (!tossBtn) {
+                tossBtn = document.createElement('button');
+                tossBtn.type = 'button';
+                tossBtn.className = 'ae-commentbot-view ae-commentbot-toss';
+                tossBtn.title = 'Toss reaction (reroll next time)';
+                tossBtn.setAttribute('aria-label', 'Toss reaction');
+                var tossIcon = _ceMiniIcon('trash', 14);
+                if (tossIcon) tossBtn.appendChild(tossIcon);
+                tossBtn.addEventListener('click', function(event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+                    var keyToToss = tossBtn.__ceReactionKey;
+                    if (!keyToToss) return;
+                    tossBtn.__ceReactionKey = '';
+                    if (tossBtn.parentNode) tossBtn.parentNode.removeChild(tossBtn);
+                    _ccDeleteReaction(keyToToss).catch(function(e) {
+                        console.error('[CE Bridge] Could not delete cached reaction:', e);
+                    }).finally(function() {
+                        sendToEngine('CC_REACTION_TOSSED', { reactionKey: keyToToss });
+                    });
+                });
+                host.appendChild(tossBtn);
+            }
+            tossBtn.__ceReactionKey = reactionKey;
+            tossBtn.style.left = rightX + 'px';
+            tossBtn.style.top = bottomY + 'px';
+        } else if (tossBtn && tossBtn.parentNode) {
+            tossBtn.parentNode.removeChild(tossBtn);
+        }
     }
 }
 
@@ -2377,6 +2684,7 @@ var CE_IMG_CSS = [
 '  transition:opacity 140ms ease,background 140ms ease;z-index:9999;}',
 '.ae-commentbot-image-host:hover > .ae-commentbot-view,.ae-commentbot-view:focus-visible{opacity:0.92;}',
 '.ae-commentbot-view:hover{opacity:1;background:rgba(12,12,16,0.96);}',
+'.ae-commentbot-toss:hover{color:#e8776a;}',
 '.ae-commentbot-view:focus-visible{outline:2px solid var(--ae-accent);outline-offset:1px;}',
 '@media (hover:none){.ae-commentbot-view{opacity:0.82;}}',
 '.ae-ccctl-anchor{position:relative;height:0;overflow:visible;display:block;width:100%;}',
