@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Character Engine — Bridge v3.0.54 (hover reaction controls)
+// @name         Character Engine — Bridge v3.0.55 (V5 negative_prompt fix)
 // @namespace    Violentmonkey Scripts
-// @version      3.0.54
+// @version      3.0.55
 // @description  CE bridge: image generation, storage, painters, generation indicator
 // @match        https://novelai.net/*
 // @license      MIT
@@ -970,10 +970,10 @@ function buildRequestBody(fp, fu, chars, settings) {
             width: settings.width, height: settings.height,
             scale: settings.scale, steps: settings.steps,
             sampler: 'k_euler_ancestral', noise_schedule: 'karras', n_samples: 1, seed: seed,
-            params_version: 3, qualityToggle: false, uc: fu, characterPrompts: [],
+            params_version: 3, qualityToggle: false, negative_prompt: fu, uc: fu, characterPrompts: [],
             reference_image_multiple: [], reference_information_extracted_multiple: [], reference_strength_multiple: [],
             v4_prompt:          { caption: { base_caption: fp, char_captions: charPos }, use_coords: false, use_order: true },
-            v4_negative_prompt: { caption: { base_caption: fu, char_captions: charNeg }, use_coords: false, use_order: true }
+            v4_negative_prompt: { caption: { base_caption: fu, char_captions: charNeg }, legacy_uc: false }
         }
     };
 }

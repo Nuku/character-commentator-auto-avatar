@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: b7e9c21a-4f3d-48e2-9a5b-2d8e1f6c9a4e
 name: Character Commentator
 createdAt: 1739139600000
-updatedAt: 1798038000000
-version: 2.10.14
+updatedAt: 1798549600000
+version: 2.10.15
 author: Claude
 description: Random characters from your lorebook comment on story events through the HypeBot after each generation.
 memoryLimit: 16
@@ -420,7 +420,7 @@ async function describeCharacterAppearance(character) {
     [
       {
         role: "system",
-        content: "Analyze the character information for an avatar and describe the character's CURRENT physical form. Treat explicit current transformation statements and Body/Species fields as the strongest evidence. Preserve the exact name of a named transformed form or identity in the appearance prose (for example, 'currently appears as Trixie Lulamoon'); do not replace it with a generic human description. Prefer current transformation and Body/Species fields, then dedicated Hair/Eyes/Skin/Clothes fields, over generic Attributes when details conflict. Classify HUMAN or humanlike non-animal species (such as humans, elves, or dwarves) as HUMANOID. Classify animal- or creature-derived species as NONHUMAN, including anthropomorphic ponies, canines, foxes, and other upright/bipedal animal people; posture does not make an animal species humanoid for this classification. When unclear, choose HUMANOID. Write one or two complete, natural prose sentences describing the current visible form and useful drawing details: species, named form, body shape/posture, build, skin/fur/scales/feathers, face or muzzle, mane/hair, eyes, clothing, accessories, and distinctive features. Only include traits stated in the entry or directly implied by an explicit Species/Body field (for example, a pegasus has wings); do not add unlisted traits such as a tail. Do not infer a hologram, projection, digital, or energy form from a creature living in or supporting a physical host, or from space-related abilities; describe such a character as physical unless the entry explicitly says otherwise. Do not list attributes or comma-separated tags. Use transformation history only to identify the current form; omit unrelated personality, backstory, relationships, actions, dialogue, scenes, and instructions. Do not invent specifics or assume franchise details that conflict with the entry. Keep the description at or below 80 words. Return exactly two lines: FORM: HUMANOID or FORM: NONHUMAN; then APPEARANCE: followed by the prose description."
+        content: "Analyze the character information for an avatar and describe the character's CURRENT physical form. Treat explicit current transformation statements and Body/Species fields as the strongest evidence. Preserve the exact name of a named transformed form or identity in the appearance prose (for example, 'currently appears as Trixie Lulamoon'); do not replace it with a generic human description. Prefer current transformation and Body/Species fields, then dedicated Hair/Eyes/Skin/Clothes fields, over generic Attributes when details conflict. Classify HUMAN or humanlike non-animal species (such as humans, elves, or dwarves) as HUMANOID. Classify animal- or creature-derived species as NONHUMAN, including anthropomorphic or feral ponies, canines, foxes, and other animal people; posture does not make an animal species humanoid for this classification. When unclear, choose HUMANOID. Write one or two complete, natural prose sentences describing the current visible form and useful drawing details: species and setting style if stated (for example, a My Little Pony mare), named form, body shape/posture, build, exact coat/skin/fur/scales/feathers color, face or muzzle, ears, exact mane/hair color and hairstyle (such as a bun), exact eye color, clothing, accessories, and distinctive features. Preserve every explicit color, hairstyle, and anatomical detail stated anywhere in the entry. Only include traits stated in the entry or directly implied by an explicit Species/Body field (for example, a pegasus has wings); do not add unlisted traits such as a tail or unmentioned clothing/accessories. Do not infer a hologram, projection, digital, or energy form from a creature living in or supporting a physical host, or from space-related abilities; describe such a character as physical unless the entry explicitly says otherwise. Do not list attributes or comma-separated tags. Use transformation history only to identify the current form; omit unrelated personality, backstory, relationships, actions, dialogue, scenes, and instructions. Do not invent specifics or assume franchise details that conflict with the entry. Keep the description at or below 80 words. Return exactly two lines: FORM: HUMANOID or FORM: NONHUMAN; then APPEARANCE: followed by the prose description."
       },
       {
         role: "user",
@@ -491,6 +491,18 @@ async function generateCharacterAvatar(character) {
     return null;
   }
 
+  // Reload the latest Lorebook text so Retry Avatar picks up any manual edits.
+  if (character.id) {
+    try {
+      const latestEntry = await api.v1.lorebook.entry(character.id);
+      if (latestEntry && typeof latestEntry.text === "string") {
+        character.text = latestEntry.text;
+      }
+    } catch (error) {
+      api.v1.error("Could not refresh character Lorebook entry before avatar generation:", error);
+    }
+  }
+
   let appearance;
   try {
     await api.v1.ui.toast(`Summarizing ${character.name}'s appearance…`, { type: "info" });
@@ -519,12 +531,11 @@ async function generateCharacterAvatar(character) {
   await api.v1.ui.toast(`Generating an avatar for ${character.name}…`, { type: "info" });
   const storyStyle = await getAvatarStyleSentence();
   api.v1.log(`[Character Avatar Style] ${character.name}: ${storyStyle || "No per-story style saved."}`);
-  const characterVisuals = [appearance.description, storyStyle].filter(Boolean).join(" ");
   const result = await requestAvatarImage({
-    prompt: `${storyStyle ? `${storyStyle} ` : ""}${appearance.isNonHumanoid ? "fur dataset, " : ""}Anime-style vertical portrait framing, centered bust composition from the upper chest up, with the entire head and both shoulders visible, looking toward the viewer against a simple uncluttered background.`,
-    extraBaseVisuals: "best quality, very aesthetic, detailed character portrait",
+    prompt: `${storyStyle ? `${storyStyle} ` : ""}${appearance.isNonHumanoid ? "fur dataset, " : ""}solo, ${appearance.description} Anime-style vertical portrait framing, centered bust composition from the upper chest up, with the entire head and both shoulders visible, looking toward the viewer against a simple uncluttered background.`,
+    extraBaseVisuals: "very aesthetic, detailed character portrait",
     extraBaseUC: "lowres, worst quality, bad anatomy, bad hands, text, watermark",
-    characters: [{ name: character.name, visuals: characterVisuals, uc: "" }],
+    characters: [],
     settings: {
       model: "nai-diffusion-5-full", width: 832, height: 1216,
       scale: 5, steps: 28, seed: 0, quality: "best quality",
